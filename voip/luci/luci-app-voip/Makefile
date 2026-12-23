@@ -6,15 +6,22 @@ LUCI_TITLE:=LuCI VoIP / SIP configuration
 LUCI_DEPENDS:=+luci-base +asterisk +asterisk-chan-fxs \
 	+asterisk-pjsip +asterisk-res-pjproject +ip-full
 LUCI_PKGARCH:=all
-PKG_VERSION:=0.2.3
+PKG_VERSION:=0.2.4
 PKG_RELEASE:=1
-PKG_PO_VERSION:=0.2.3
+PKG_PO_VERSION:=0.2.4
 PKG_LICENSE:=Apache-2.0
+
+define Package/luci-app-voip/conffiles
+/etc/config/voip
+endef
 
 define Build/Prepare/luci-app-voip
 	$(STAGING_DIR_HOST)/bin/zstd -dc $(DL_DIR)/$(PKG_SOURCE) | \
 		$(TAR) -x -C $(PKG_BUILD_DIR) --strip-components=3 \
 			$(PKG_SOURCE_SUBDIR)/luci/luci-app-voip
+	$(INSTALL_DIR) $(PKG_BUILD_DIR)/root/etc/config
+	$(CP) $(PKG_BUILD_DIR)/root/usr/share/voip/voip.default \
+		$(PKG_BUILD_DIR)/root/etc/config/voip
 endef
 
 include $(TOPDIR)/feeds/luci/luci.mk
