@@ -4,10 +4,10 @@
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/sunlu/airoha-voip.git
-PKG_SOURCE_VERSION:=3571296fbccfa652371853fdcc1febd545b91c24
+PKG_SOURCE_VERSION:=bd00f9e552eadf451c2b0a522fde06234682d18b
 PKG_SOURCE_DATE:=2026-12-29
-PKG_SOURCE_SUBDIR:=airoha-voip-2026.12.29~3571296
-PKG_SOURCE:=airoha-voip-2026.12.29~3571296.tar.zst
+PKG_SOURCE_SUBDIR:=airoha-voip-2026.12.29~bd00f9e
+PKG_SOURCE:=airoha-voip-2026.12.29~bd00f9e.tar.zst
 PKG_MIRROR_HASH:=skip
 
 define Extract/Voip
