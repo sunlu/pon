@@ -1,0 +1,186 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+#
+# iptv-apply - turn /etc/config/iptv into the iptv network interface,
+# omcproxy upstream and firewall zone/forwarding.
+
+. /lib/functions.sh
+
+MODE="${1:-apply}"
+
+log() { logger -t iptv "$*"; echo "iptv: $*" >&2; }
+fail() { log "$*"; exit 1; }
+
+ensure_default() {
+	local opt="$1" def="$2" cur
+
+	cur=$(uci -q get "iptv.config.$opt")
+	[ -n "$cur" ] && return 0
+	uci set "iptv.config.$opt=$def"
+	DEFAULTS_CHANGED=1
+}
+
+if [ "$(uci -q get iptv.config)" != "iptv" ]; then
+	uci set iptv.config=iptv
+	DEFAULTS_CHANGED=1
+fi
+ensure_default enabled 0
+ensure_default uplink pon0
+ensure_default name itv
+ensure_default service_vid 45
+ensure_default priority 3
+ensure_default mcast_vid 47
+ensure_default igmp_vid mcast
+ensure_default mtu 1500
+ensure_default auth_server 'http://222.246.132.231:8298'
+ensure_default epg_server 'http://10.255.9.200/IPTV_EPG/Channel/GetChannelsList'
+[ "${DEFAULTS_CHANGED:-0}" = "1" ] && uci commit iptv
+
+config_load iptv
+config_get_bool ENABLED config enabled 0
+config_get NAME config name itv
+config_get ACCOUNT config account
+config_get PASSWORD config password
+config_get MACADDR config macaddr
+
+# Migrate the credentials from the legacy hand-written network.iptv section.
+if [ -z "$ACCOUNT" ]; then
+	ACCOUNT=$(uci -q get network.iptv.username)
+	[ -n "$ACCOUNT" ] && { uci set iptv.config.account="$ACCOUNT"; ACCOUNT_CHANGED=1; }
+fi
+if [ -z "$PASSWORD" ]; then
+	PASSWORD=$(uci -q get network.iptv.password)
+	[ -n "$PASSWORD" ] && { uci set iptv.config.password="$PASSWORD"; ACCOUNT_CHANGED=1; }
+fi
+[ "${ACCOUNT_CHANGED:-0}" = "1" ] && uci commit iptv
+
+validate_ifname() {
+	local name="$1"
+
+	[ -n "$name" ] && [ "${#name}" -le 15 ] || return 1
+	case "$name" in
+		*[!A-Za-z0-9_.:-]*) return 1 ;;
+	esac
+	return 0
+}
+
+is_managed_iface() {
+	[ "$(uci -q get "network.$1.iptv")" = "1" ] || \
+	[ "$(uci -q get "network.$1.luci_iptv")" = "1" ]
+}
+
+apply_network() {
+	if [ "$ENABLED" != "1" ]; then
+		if [ "$(uci -q get network.iptv)" = "interface" ]; then
+			if is_managed_iface iptv || \
+			   [ "$(uci -q get network.iptv.device)" = "$NAME" ]; then
+				uci -q delete network.iptv
+				uci commit network
+				log "disabled, removed network.iptv"
+			fi
+		fi
+		return 0
+	fi
+
+	validate_ifname "$NAME" || fail "invalid IPTV device name '$NAME'"
+	[ -n "$ACCOUNT" ] || fail "IPTV account is not configured"
+	[ -n "$PASSWORD" ] || fail "IPTV password is not configured"
+
+	if [ -n "$(uci -q get network.iptv)" ] && \
+	   [ "$(uci -q get network.iptv)" != "interface" ]; then
+		fail "network.iptv already exists and is not an interface"
+	fi
+	if [ "$(uci -q get network.iptv)" = "interface" ] && \
+	   ! is_managed_iface iptv && \
+	   [ "$(uci -q get network.iptv.device)" != "$NAME" ]; then
+		fail "network.iptv is not managed by luci-app-iptv"
+	fi
+
+	uci set network.iptv=interface
+	uci set network.iptv.iptv=1
+	uci set network.iptv.device="$NAME"
+	uci set network.iptv.proto=pppoe
+	uci set network.iptv.username="$ACCOUNT"
+	uci set network.iptv.password="$PASSWORD"
+	uci set network.iptv.mtu=1492
+	uci set network.iptv.peerdns=0
+	uci set network.iptv.ipv6=0
+	uci set network.iptv.keepalive='5 1'
+	uci set network.iptv.ip4table=102
+	uci set network.iptv.auto=1
+	uci commit network
+}
+
+apply_omcproxy() {
+	local sec
+
+	[ "$ENABLED" = "1" ] || return 0
+
+	sec=$(uci -q show omcproxy | \
+		sed -n 's/^omcproxy\.\([^.]*\)=proxy$/\1/p' | head -n1)
+	if [ -z "$sec" ]; then
+		sec=$(uci add omcproxy proxy)
+	fi
+
+	uci set omcproxy.$sec.scope=global
+	uci set omcproxy.$sec.uplink=iptv
+	uci -q del_list omcproxy.$sec.downlink=lan
+	uci add_list omcproxy.$sec.downlink=lan
+	uci commit omcproxy
+}
+
+apply_firewall() {
+	local zsec fsec sec
+
+	[ "$ENABLED" = "1" ] || return 0
+
+	zsec=$(uci -q show firewall | \
+		sed -n "s/^firewall\.\([^.]*\)\.name='iptv'/\1/p" | head -n1)
+	if [ -z "$zsec" ]; then
+		zsec=$(uci add firewall zone)
+		uci set firewall.$zsec.name=iptv
+	fi
+
+	uci set firewall.$zsec.input=ACCEPT
+	uci set firewall.$zsec.output=ACCEPT
+	uci set firewall.$zsec.forward=ACCEPT
+	uci -q del_list firewall.$zsec.network=iptv
+	uci add_list firewall.$zsec.network=iptv
+
+	fsec=""
+	for sec in $(uci -q show firewall | \
+		sed -n 's/^firewall\.\([^.]*\)=forwarding$/\1/p'); do
+		if [ "$(uci -q get firewall.$sec.src)" = "iptv" ] && \
+		   [ "$(uci -q get firewall.$sec.dest)" = "lan" ]; then
+			fsec="$sec"
+			break
+		fi
+	done
+	if [ -z "$fsec" ]; then
+		fsec=$(uci add firewall forwarding)
+		uci set firewall.$fsec.src=iptv
+		uci set firewall.$fsec.dest=lan
+	fi
+	uci commit firewall
+}
+
+apply_network
+apply_omcproxy
+apply_firewall
+
+[ "$MODE" = "boot" ] && exit 0
+
+/etc/init.d/iptv reload 2>/dev/null || fail "failed to apply IPTV device configuration"
+/etc/init.d/omcproxy restart >/dev/null 2>&1 || true
+/etc/init.d/firewall reload >/dev/null 2>&1 || true
+/etc/init.d/network reload >/dev/null 2>&1 || true
+
+if [ "$ENABLED" = "1" ]; then
+	/sbin/ifup iptv >/dev/null 2>&1 || true
+else
+	/sbin/ifdown iptv >/dev/null 2>&1 || true
+fi
+
+if [ -x /etc/init.d/iptv-playlist ]; then
+	/etc/init.d/iptv-playlist restart >/dev/null 2>&1 || true
+fi

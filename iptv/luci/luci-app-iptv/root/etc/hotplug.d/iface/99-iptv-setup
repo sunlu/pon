@@ -1,0 +1,49 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+
+[ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
+[ "$INTERFACE" = "iptv" ] || exit 0
+
+. /lib/functions.sh
+
+config_load iptv
+config_get AUTH_SERVER config auth_server
+config_get EPG_SERVER config epg_server
+
+# Force IGMPv2 (OLT/huawei-style multicast expects v2 reports)
+for f in /proc/sys/net/ipv4/conf/pppoe-iptv/force_igmp_version \
+         /proc/sys/net/ipv4/conf/all/force_igmp_version; do
+	[ -w "$f" ] && echo 2 > "$f"
+done
+
+# Route IPTV portal/EPG/CDN prefixes via table 102 (network.iptv.ip4table)
+add_rule() {
+	ip rule del pref "$1" 2>/dev/null || true
+	ip rule add pref "$1" to "$2" lookup 102
+}
+
+add_rule 1100 10.0.0.0/8
+add_rule 1101 124.232.0.0/16
+add_rule 1102 218.75.0.0/16
+add_rule 1103 222.246.132.231/32
+
+# Also route the configured auth/EPG hosts through the IPTV table when they
+# are given as literal IPv4 addresses.
+pref=1200
+for server in "$AUTH_SERVER" "$EPG_SERVER"; do
+	[ -n "$server" ] || continue
+	host=${server#*://}
+	host=${host%%/*}
+	host=${host%%:*}
+	case "$host" in
+		''|*[!0-9.]*) continue ;;
+	esac
+	add_rule "$pref" "$host/32"
+	pref=$((pref + 1))
+done
+
+/etc/init.d/omcproxy restart >/dev/null 2>&1
+[ -x /usr/bin/iptv-playlist-update ] && \
+	(/usr/bin/iptv-playlist-update >/tmp/iptv-playlist.log 2>&1 &) &
+
+exit 0

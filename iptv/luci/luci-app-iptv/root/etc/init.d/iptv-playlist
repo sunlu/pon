@@ -1,0 +1,13 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: Apache-2.0
+
+START=99
+USE_PROCD=1
+
+start_service() {
+	procd_open_instance
+	procd_set_param command /bin/sh -c \
+		'while true; do if /usr/bin/iptv-playlist-update >/tmp/iptv-playlist.log 2>&1; then sleep 3600; else sleep 30; fi; done'
+	procd_set_param respawn 3600 5 0
+	procd_close_instance
+}

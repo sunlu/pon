@@ -1,0 +1,107 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_Hans\n"
+"Project-Id-Version: luci-app-iptv\n"
+
+msgid "IPTV"
+msgstr "IPTV"
+
+msgid "Create an untagged IPTV device carrying the service and multicast VLANs over the uplink, and manage the IPTV PPPoE interface and playlist authentication settings."
+msgstr "创建承载业务 VLAN 和组播 VLAN 的 untagged IPTV 设备（上行口），并管理 IPTV PPPoE 接口与播放列表认证配置。"
+
+msgid "Enable"
+msgstr "启用"
+
+msgid "Uplink device"
+msgstr "上行设备"
+
+msgid "Network device carrying the operator VLANs, normally pon0."
+msgstr "承载运营商 VLAN 的网络设备，通常是 pon0。"
+
+msgid "Device name"
+msgstr "设备名称"
+
+msgid "IPTV device name used by the managed network IPTV interface."
+msgstr "插件管理的 network IPTV 接口使用的设备名称。"
+
+msgid "Service VLAN"
+msgstr "业务 VLAN"
+
+msgid "802.1p priority"
+msgstr "802.1p 优先级"
+
+msgid "VLAN priority for all upstream IPTV traffic. Default: 3."
+msgstr "所有 IPTV 上行流量的 VLAN 优先级，默认 3。"
+
+msgid "Operator VLAN carrying IPTV unicast traffic."
+msgstr "承载 IPTV 单播流量的运营商 VLAN。"
+
+msgid "Multicast VLAN"
+msgstr "组播 VLAN"
+
+msgid "Operator VLAN carrying IPTV multicast traffic."
+msgstr "承载 IPTV 组播流量的运营商 VLAN。"
+
+msgid "The multicast VLAN must differ from the service VLAN."
+msgstr "组播 VLAN 不能与业务 VLAN 相同。"
+
+msgid "Multicast control VLAN"
+msgstr "组播控制报文 VLAN"
+
+msgid "VLAN used for upstream IGMP/MLD control messages."
+msgstr "IGMP/MLD 控制报文上行使用的 VLAN"
+
+msgid "MTU"
+msgstr "MTU"
+
+msgid "IPTV interface MTU. Default: 1500."
+msgstr "IPTV 接口 MTU，默认 1500。"
+
+msgid "IPTV account"
+msgstr "IPTV 账号"
+
+msgid "Used for IPTV PPPoE dial-up and playlist portal authentication."
+msgstr "用于 IPTV PPPoE 拨号和播放列表门户认证。"
+
+msgid "IPTV password"
+msgstr "IPTV 密码"
+
+msgid "STB MAC address"
+msgstr "机顶盒 MAC 地址"
+
+msgid "Used as the IPTV device MAC and for playlist portal authentication."
+msgstr "作为 IPTV 设备 MAC，并用于播放列表门户认证。"
+
+msgid "STB serial number"
+msgstr "机顶盒序列号"
+
+msgid "Set-top box serial number (STBID) used by the playlist portal."
+msgstr "播放列表门户使用的机顶盒序列号（STBID）。"
+
+msgid "Authentication server"
+msgstr "认证服务器地址"
+
+msgid "Portal authentication base URL, for example http://222.246.132.231:8298."
+msgstr "门户认证服务基础地址，例如 http://222.246.132.231:8298。"
+
+msgid "EPG server"
+msgstr "EPG 服务器地址"
+
+msgid "Channel list URL, for example http://10.255.9.200/IPTV_EPG/Channel/GetChannelsList."
+msgstr "频道列表地址，例如 http://10.255.9.200/IPTV_EPG/Channel/GetChannelsList。"
+
+msgid "Use a Linux network device name containing at most 15 characters."
+msgstr "请使用不超过 15 个字符的 Linux 网络设备名。"
+
+msgid "Enter a complete http:// or https:// URL."
+msgstr "请输入完整的 http:// 或 https:// 地址。"
+
+msgid "Failed to apply IPTV configuration"
+msgstr "应用 IPTV 配置失败"
+
+msgid "IPTV configuration applied."
+msgstr "IPTV 配置已应用。"
+
+msgid "IPTV configuration failed: %s"
+msgstr "IPTV 配置失败：%s"

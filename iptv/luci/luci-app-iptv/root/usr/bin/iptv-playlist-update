@@ -1,0 +1,131 @@
+#!/bin/sh
+# Generate IPTV M3U playlist on PonWrt by authenticating to the IPTV portal.
+# All portal parameters are managed by luci-app-iptv in /etc/config/iptv.
+
+. /lib/functions.sh
+
+config_load iptv
+config_get ACCOUNT config account
+config_get PASSWORD config password
+config_get MAC config macaddr
+config_get SERIAL config serial
+config_get AUTH_SERVER config auth_server
+config_get EPG_SERVER config epg_server
+
+[ -n "$ACCOUNT" ] || ACCOUNT=$(uci -q get network.iptv.username)
+[ -n "$PASSWORD" ] || PASSWORD=$(uci -q get network.iptv.password)
+[ -n "$AUTH_SERVER" ] || AUTH_SERVER='http://222.246.132.231:8298'
+[ -n "$EPG_SERVER" ] || EPG_SERVER='http://10.255.9.200/IPTV_EPG/Channel/GetChannelsList'
+
+OUT=/www/iptv.m3u
+
+for var in ACCOUNT PASSWORD MAC SERIAL AUTH_SERVER EPG_SERVER; do
+	eval "val=\$$var"
+	if [ -z "$val" ]; then
+		echo "iptv-playlist: missing $var in /etc/config/iptv" >&2
+		exit 1
+	fi
+done
+
+case "$AUTH_SERVER" in
+	http://*|https://*) ;;
+	*) AUTH_SERVER="http://$AUTH_SERVER" ;;
+esac
+AUTH_SERVER=${AUTH_SERVER%/}
+
+case "$EPG_SERVER" in
+	http://*|https://*) ;;
+	*) EPG_SERVER="http://$EPG_SERVER" ;;
+esac
+
+IP=$(ip -4 -o addr show dev pppoe-iptv 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)
+if [ -z "$IP" ]; then
+	echo "iptv-playlist: pppoe-iptv is not up" >&2
+	exit 1
+fi
+
+USERID="$ACCOUNT"
+USERID_ENC=$(printf '%s' "$USERID" | sed 's/@/%40/g')
+STBID="$SERIAL"
+MAC_ENC=$(printf '%s' "$MAC" | tr 'a-f' 'A-F' | tr ':' '-')
+
+TMP=/tmp/iptv-playlist.$$
+mkdir -p "$TMP" || exit 1
+trap 'rm -rf "$TMP"' EXIT
+
+# 1. Get login page and extract EncryToken seed
+wget -q -T 10 -O "$TMP/auth.html" \
+	"$AUTH_SERVER/auth?UserID=$USERID_ENC&Action=Login" || {
+		echo "iptv-playlist: auth page fetch failed" >&2; exit 1; }
+SEED=$(sed -n "s/.*CTCGetAuthInfo('\([^']*\)').*/\1/p" "$TMP/auth.html" | head -n1)
+if [ -z "$SEED" ]; then
+	echo "iptv-playlist: no EncryToken in auth page" >&2; exit 1
+fi
+
+# 2. Compute Authenticator and upload
+AUTH=$(/usr/bin/iptv-auth "$SEED" "$IP" "$USERID" "$STBID" "$MAC" "$PASSWORD" "11400504") || {
+	echo "iptv-playlist: authenticator generation failed" >&2; exit 1; }
+BODY="UserID=$USERID_ENC&Authenticator=$AUTH&AccessMethod=pppoe"
+wget -q -T 10 -O "$TMP/auth_resp.html" \
+	--header="Content-Type: application/x-www-form-urlencoded" \
+	--post-data="$BODY" \
+	"$AUTH_SERVER/uploadAuthInfo" || {
+		echo "iptv-playlist: uploadAuthInfo failed" >&2; exit 1; }
+USERTOKEN=$(sed -n "s/.*CTCSetConfig ('UserToken','\([^']*\)').*/\1/p" "$TMP/auth_resp.html" | head -n1)
+if [ -z "$USERTOKEN" ]; then
+	echo "iptv-playlist: no UserToken in auth response" >&2; exit 1
+fi
+
+# 3. Fetch channel list from EPG
+case "$EPG_SERVER" in
+	*\?*) Q='&' ;;
+	*) Q='?' ;;
+esac
+URL="${EPG_SERVER}${Q}usergroup=2a000137&ttid=0_1a2c54b433b_55oLkP5j&userIp=$IP&ctvUser=0&playbillCopyright=1&version=YYS.7.1.5.266.6.HNDXIPTV.0.0_Release_ZTE_4K&perRecommend=011&abt=224%7CA%3B215%7CB%3B100%7CD&userToken=$USERTOKEN&userId=$USERID_ENC&rootCategoryId=&mf=ZTE+Corporation&agemod=0&platform=IPTV%2B&userMac=$MAC_ENC&support=111000&areaCode=430602000000&romVer=V81011312.6012&mod=B860AV2.1-T&includePlaybill=1&operator=1&videoType=1&includeSubData=0&pf=&stbId=$STBID&cp=ZTE&appVersion=YYS.7.1.5.266.6.HNDXIPTV.0.0_Release&verMod=0&sortType=weight&isIptvPlugin=false"
+wget -q -T 15 -O "$TMP/ch.json" "$URL" || {
+	echo "iptv-playlist: channel list fetch failed" >&2; exit 1; }
+
+# 4. Build M3U
+jsonfilter -i "$TMP/ch.json" -e '@.channelList[*].channelNumber' > "$TMP/num" 2>/dev/null
+jsonfilter -i "$TMP/ch.json" -e '@.channelList[*].channelName' > "$TMP/name" 2>/dev/null
+jsonfilter -i "$TMP/ch.json" -e '@.channelList[*].playUrl' > "$TMP/url" 2>/dev/null
+jsonfilter -i "$TMP/ch.json" -e '@.channelList[*].categoryId' > "$TMP/cat" 2>/dev/null
+jsonfilter -i "$TMP/ch.json" -e '@.categoryList[*].categoryId' > "$TMP/catid" 2>/dev/null
+jsonfilter -i "$TMP/ch.json" -e '@.categoryList[*].categoryName' > "$TMP/catname" 2>/dev/null
+
+awk -v nums="$TMP/num" -v names="$TMP/name" -v urls="$TMP/url" -v cats="$TMP/cat" \
+    -v catids="$TMP/catid" -v catnames="$TMP/catname" '
+BEGIN {
+    while ((getline id < catids) > 0) {
+        getline nm < catnames;
+        if (id != "") cm[id] = nm;
+    }
+    close(catids); close(catnames);
+    print "#EXTM3U";
+    cnt = 0;
+}
+{
+    name = $0;
+    getline num < nums;
+    getline url < urls;
+    getline cat < cats;
+    if (url == "") next;
+    sub(/\?.*$/, "", url);
+    if (url ~ /^rtp:\/\//) sub(/^rtp:\/\//, "rtp://@", url);
+    group = "IPTV";
+    n = split(cat, parts, "|");
+    for (i = 1; i <= n; i++) {
+        if (parts[i] != "1000202" && (parts[i] in cm)) { group = cm[parts[i]]; break; }
+    }
+    gsub(/"/, "", name);
+    gsub(/"/, "", group);
+    printf "#EXTINF:-1 tvg-id=\"ch%s\" tvg-chno=\"%s\" tvg-name=\"%s\" group-title=\"%s\",%s\n%s\n", num, num, name, group, name, url;
+    cnt++;
+}
+END { print "iptv-playlist: wrote " cnt " channels" > "/dev/stderr" }
+' "$TMP/name" > "$TMP/iptv.m3u" || exit 1
+
+[ -s "$TMP/iptv.m3u" ] || { echo "iptv-playlist: empty playlist" >&2; exit 1; }
+cp "$TMP/iptv.m3u" "${OUT}.new" && mv "${OUT}.new" "$OUT"
+chmod 644 "$OUT"
+echo "iptv-playlist: updated $OUT ($(grep -c '^#EXTINF' "$OUT") channels, token $USERTOKEN)"

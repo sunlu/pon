@@ -1,0 +1,27 @@
+{
+	"luci-app-iptv": {
+		"description": "Grant access to IPTV device configuration",
+		"read": {
+			"uci": [ "iptv", "network" ],
+			"ubus": {
+				"network.device": [ "status" ],
+				"network.interface": [ "dump", "status" ],
+				"file": [ "list" ]
+			},
+			"file": {
+				"/etc/config": [ "list" ],
+				"/usr/libexec/iptv-apply *": [ "exec" ]
+			}
+		},
+		"write": {
+			"uci": [ "iptv" ],
+			"ubus": {
+				"file": [ "write" ]
+			},
+			"file": {
+				"/etc/config/iptv": [ "write" ],
+				"/usr/libexec/iptv-apply *": [ "exec" ]
+			}
+		}
+	}
+}

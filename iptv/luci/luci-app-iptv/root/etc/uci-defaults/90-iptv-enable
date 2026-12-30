@@ -1,0 +1,27 @@
+#!/bin/sh
+
+ensure_default() {
+	local cur
+
+	cur=$(uci -q get "iptv.config.$1")
+	[ -n "$cur" ] || uci set "iptv.config.$1=$2"
+}
+
+if [ "$(uci -q get iptv.config)" != "iptv" ]; then
+	uci set iptv.config=iptv
+fi
+ensure_default enabled 0
+ensure_default uplink pon0
+ensure_default name itv
+ensure_default service_vid 45
+ensure_default priority 3
+ensure_default mcast_vid 47
+ensure_default igmp_vid mcast
+ensure_default mtu 1500
+ensure_default auth_server 'http://222.246.132.231:8298'
+ensure_default epg_server 'http://10.255.9.200/IPTV_EPG/Channel/GetChannelsList'
+uci commit iptv
+
+[ -x /etc/init.d/iptv-config ] && /etc/init.d/iptv-config enable
+[ -x /etc/init.d/iptv-playlist ] && /etc/init.d/iptv-playlist enable
+exit 0
