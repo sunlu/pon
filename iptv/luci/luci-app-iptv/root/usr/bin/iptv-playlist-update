@@ -1,8 +1,12 @@
 #!/bin/sh
-# Generate IPTV M3U playlist on PonWrt by authenticating to the IPTV portal.
-# All portal parameters are managed by luci-app-iptv in /etc/config/iptv.
+# Fetch the IPTV channel list, authenticate to the portal and generate the
+# rtp2httpd external M3U playlist.  All portal parameters are managed by
+# luci-app-iptv in /etc/config/iptv.
 
 . /lib/functions.sh
+
+DEFAULT_AUTH_SERVER='http://222.246.132.231:8298'
+DEFAULT_EPG_SERVER='http://10.255.9.200/IPTV_EPG/Channel/GetChannelsList'
 
 config_load iptv
 config_get ACCOUNT config account
@@ -14,10 +18,12 @@ config_get EPG_SERVER config epg_server
 
 [ -n "$ACCOUNT" ] || ACCOUNT=$(uci -q get network.iptv.username)
 [ -n "$PASSWORD" ] || PASSWORD=$(uci -q get network.iptv.password)
-[ -n "$AUTH_SERVER" ] || AUTH_SERVER='http://222.246.132.231:8298'
-[ -n "$EPG_SERVER" ] || EPG_SERVER='http://10.255.9.200/IPTV_EPG/Channel/GetChannelsList'
+[ -n "$AUTH_SERVER" ] || AUTH_SERVER="$DEFAULT_AUTH_SERVER"
+[ -n "$EPG_SERVER" ] || EPG_SERVER="$DEFAULT_EPG_SERVER"
 
-OUT=/www/iptv.m3u
+# rtp2httpd reads this file through external_m3u = file:///tmp/iptv.m3u
+OUT=/tmp/iptv.m3u
+LEGACY_OUT=/www/iptv.m3u
 
 for var in ACCOUNT PASSWORD MAC SERIAL AUTH_SERVER EPG_SERVER; do
 	eval "val=\$$var"
@@ -70,7 +76,7 @@ wget -q -T 10 -O "$TMP/auth_resp.html" \
 	--header="Content-Type: application/x-www-form-urlencoded" \
 	--post-data="$BODY" \
 	"$AUTH_SERVER/uploadAuthInfo" || {
-		echo "iptv-playlist: uploadAuthInfo failed" >&2; exit 1; }
+	echo "iptv-playlist: uploadAuthInfo failed" >&2; exit 1; }
 USERTOKEN=$(sed -n "s/.*CTCSetConfig ('UserToken','\([^']*\)').*/\1/p" "$TMP/auth_resp.html" | head -n1)
 if [ -z "$USERTOKEN" ]; then
 	echo "iptv-playlist: no UserToken in auth response" >&2; exit 1
@@ -85,47 +91,291 @@ URL="${EPG_SERVER}${Q}usergroup=2a000137&ttid=0_1a2c54b433b_55oLkP5j&userIp=$IP&
 wget -q -T 15 -O "$TMP/ch.json" "$URL" || {
 	echo "iptv-playlist: channel list fetch failed" >&2; exit 1; }
 
-# 4. Build M3U
+# 4. Build rtp2httpd-compatible M3U (deduplicated and merged like rtp2httpd.py)
 jsonfilter -i "$TMP/ch.json" -e '@.channelList[*].channelNumber' > "$TMP/num" 2>/dev/null
 jsonfilter -i "$TMP/ch.json" -e '@.channelList[*].channelName' > "$TMP/name" 2>/dev/null
+jsonfilter -i "$TMP/ch.json" -e '@.channelList[*].channelId' > "$TMP/cid" 2>/dev/null
+jsonfilter -i "$TMP/ch.json" -e '@.channelList[*].logoImg' > "$TMP/logo" 2>/dev/null
 jsonfilter -i "$TMP/ch.json" -e '@.channelList[*].playUrl' > "$TMP/url" 2>/dev/null
 jsonfilter -i "$TMP/ch.json" -e '@.channelList[*].categoryId' > "$TMP/cat" 2>/dev/null
 jsonfilter -i "$TMP/ch.json" -e '@.categoryList[*].categoryId' > "$TMP/catid" 2>/dev/null
 jsonfilter -i "$TMP/ch.json" -e '@.categoryList[*].categoryName' > "$TMP/catname" 2>/dev/null
 
-awk -v nums="$TMP/num" -v names="$TMP/name" -v urls="$TMP/url" -v cats="$TMP/cat" \
+awk -v nums="$TMP/num" -v names="$TMP/name" -v cids="$TMP/cid" \
+    -v logos="$TMP/logo" -v urls="$TMP/url" -v cats="$TMP/cat" \
     -v catids="$TMP/catid" -v catnames="$TMP/catname" '
+function trim(s) {
+	sub(/^[ \t\r\n]+/, "", s)
+	sub(/[ \t\r\n]+$/, "", s)
+	return s
+}
+function sanitize(s) {
+	gsub(/"/, "", s)
+	gsub(/\r/, " ", s)
+	gsub(/\n/, " ", s)
+	return trim(s)
+}
+function find_param(keys, vals, n, name, out) {
+	for (out = 1; out <= n; out++)
+		if (keys[out] == name) return out
+	return 0
+}
+function convert_url(raw,    low, scheme, rest, base, q, parts, np, i, p, eq, k, v, keys, vals, removed, posmap, icip, icport, ip, port, o, seen, sep, out, order, ni, pn) {
+	raw = trim(raw)
+	if (raw == "") return ""
+	low = tolower(raw)
+	if (low ~ /^rtp:\/\//) scheme = "rtp"
+	else if (low ~ /^udp:\/\//) scheme = "udp"
+	else return raw
+	rest = substr(raw, length(scheme) + 4)
+	q = ""
+	p = index(rest, "?")
+	if (p > 0) {
+		base = substr(rest, 1, p - 1)
+		q = substr(rest, p + 1)
+	} else {
+		base = rest
+	}
+	np = 0
+	if (q != "") {
+		ni = split(q, parts, "&")
+		for (i = 1; i <= ni; i++) {
+			if (parts[i] == "") continue
+			eq = index(parts[i], "=")
+			if (eq > 0) {
+				k = substr(parts[i], 1, eq - 1)
+				v = substr(parts[i], eq + 1)
+			} else {
+				k = parts[i]
+				v = ""
+			}
+			if (k in posmap) {
+				vals[posmap[k]] = v
+			} else {
+				np++
+				keys[np] = k
+				vals[np] = v
+				removed[np] = 0
+				posmap[k] = np
+			}
+		}
+	}
+	ip = ""
+	port = ""
+	icip = find_param(keys, vals, np, "ChannelFCCIP")
+	if (icip > 0) {
+		ip = vals[icip]
+		removed[icip] = 1
+	} else {
+		icip = find_param(keys, vals, np, "FCCIP")
+		if (icip > 0) {
+			ip = vals[icip]
+			removed[icip] = 1
+		}
+	}
+	if (ip == "") {
+		icip = find_param(keys, vals, np, "FCCIP")
+		if (icip > 0 && !removed[icip]) {
+			ip = vals[icip]
+			removed[icip] = 1
+		}
+	}
+	icport = find_param(keys, vals, np, "ChannelFCCPort")
+	if (icport > 0) {
+		port = vals[icport]
+		removed[icport] = 1
+	} else {
+		icport = find_param(keys, vals, np, "FCCPort")
+		if (icport > 0) {
+			port = vals[icport]
+			removed[icport] = 1
+		}
+	}
+	if (port == "") {
+		icport = find_param(keys, vals, np, "FCCPort")
+		if (icport > 0 && !removed[icport]) {
+			port = vals[icport]
+			removed[icport] = 1
+		}
+	}
+	seen["fcc"] = 0
+	seen["fcc-type"] = 0
+	seen["fec"] = 0
+	out = ""
+	sep = ""
+	if (ip != "" && port != "") {
+		out = "fcc=" ip ":" port
+		seen["fcc"] = 1
+		sep = "&"
+	}
+	order[1] = "fcc"; order[2] = "fcc-type"; order[3] = "fec"
+	for (o = 1; o <= 3; o++) {
+		pn = find_param(keys, vals, np, order[o])
+		if (pn > 0 && !removed[pn] && !seen[order[o]]) {
+			out = out sep order[o] "=" vals[pn]
+			seen[order[o]] = 1
+			sep = "&"
+		}
+	}
+	for (i = 1; i <= np; i++) {
+		if (removed[i]) continue
+		k = keys[i]
+		if (k in seen) continue
+		seen[k] = 1
+		out = out sep k "=" vals[i]
+		sep = "&"
+	}
+	if (out != "") return scheme "://" base "?" out
+	return scheme "://" base
+}
 BEGIN {
-    while ((getline id < catids) > 0) {
-        getline nm < catnames;
-        if (id != "") cm[id] = nm;
-    }
-    close(catids); close(catnames);
-    print "#EXTM3U";
-    cnt = 0;
+	while ((getline id < catids) > 0) {
+		getline nm < catnames
+		if (id != "" && nm != "") cm[id] = nm
+	}
+	close(catids); close(catnames)
+	n = 0
+	while ((getline v < nums) > 0) {
+		n++
+		num[n] = v
+		if ((getline v < names) <= 0) v = ""
+		name[n] = v
+		if ((getline v < cids) <= 0) v = ""
+		cid[n] = v
+		if ((getline v < logos) <= 0) v = ""
+		logo[n] = v
+		if ((getline v < urls) <= 0) v = ""
+		url[n] = v
+		if ((getline v < cats) <= 0) v = ""
+		cat[n] = v
+	}
+	close(nums); close(names); close(cids); close(logos); close(urls); close(cats)
+
+	# Stable insertion sort by numeric channelNumber.
+	for (i = 1; i <= n; i++) order[i] = i
+	for (i = 2; i <= n; i++) {
+		key = order[i]
+		keynum = num[key] + 0
+		j = i - 1
+		while (j >= 1 && (num[order[j]] + 0) > keynum) {
+			order[j + 1] = order[j]
+			j--
+		}
+		order[j + 1] = key
+	}
+
+	split("央视 卫视 省内 超高清 风尚付费 芒果影视付费 其它 高清", prio, " ")
+	ec = 0
+	dropped = 0
+	merged = 0
+	label_seen["__init__"] = 0
+	for (ii = 1; ii <= n; ii++) {
+		idx = order[ii]
+		chname = sanitize(name[idx])
+		play_url = convert_url(url[idx])
+		if (chname == "" || play_url == "") continue
+
+		if (play_url in seen_streams) {
+			dropped++
+			continue
+		}
+		seen_streams[play_url] = 1
+
+		for (k in catmap) delete catmap[k]
+		ncat = 0
+		nc = split(cat[idx], parts, "|")
+		for (i = 1; i <= nc; i++) {
+			id = parts[i]
+			if (id != "" && (id in cm)) {
+				cn = cm[id]
+				if (cn != "全部") {
+					if (!(cn in catmap)) {
+						ncat++
+						catarr[ncat] = cn
+					}
+					catmap[cn] = 1
+				}
+			}
+		}
+		group = ""
+		for (i = 1; i <= 8; i++) {
+			if (prio[i] in catmap) {
+				group = prio[i]
+				break
+			}
+		}
+		if (group == "") group = (ncat > 0 ? catarr[1] : "其它")
+
+		qual = "标清"
+		if (("超高清" in catmap) || (toupper(chname) ~ /4K/)) qual = "超高清"
+		else if (("高清" in catmap) || (chname ~ /高清$/)) qual = "高清"
+
+		ekey = group SUBSEP chname
+		if (ekey in entry_idx) {
+			eid = entry_idx[ekey]
+			dup = 0
+			for (j = 1; j <= lc[eid]; j++)
+				if (lu[eid, j] == play_url) dup = 1
+			if (dup) {
+				dropped++
+				continue
+			}
+			label = qual
+			base = label
+			n2 = 2
+			while ((eid SUBSEP label) in label_seen) {
+				label = base n2
+				n2++
+			}
+			label_seen[eid SUBSEP label] = 1
+			lc[eid]++
+			lu[eid, lc[eid]] = play_url
+			ll[eid, lc[eid]] = label
+			merged++
+			continue
+		}
+
+		ec++
+		entry_idx[ekey] = ec
+		attrs = ""
+		cidv = sanitize(cid[idx])
+		logov = sanitize(logo[idx])
+		chnov = sanitize(num[idx])
+		if (cidv != "") attrs = attrs " tvg-id=\"" cidv "\""
+		attrs = attrs " tvg-name=\"" chname "\""
+		if (logov != "") attrs = attrs " tvg-logo=\"" logov "\""
+		if (chnov != "") attrs = attrs " tvg-chno=\"" chnov "\""
+		attrs = attrs " group-title=\"" group "\""
+		extinf[ec] = "#EXTINF:-1" attrs "," chname
+		lc[ec] = 1
+		lu[ec, 1] = play_url
+		ll[ec, 1] = ""
+	}
+
+	print "#EXTM3U"
+	for (i = 1; i <= ec; i++) {
+		print extinf[i]
+		for (j = 1; j <= lc[i]; j++) {
+			line = lu[i, j]
+			if (ll[i, j] != "") line = line "$" ll[i, j]
+			print line
+		}
+	}
+	total = 0
+	for (i = 1; i <= ec; i++) total += lc[i]
+	print "iptv-playlist: wrote " ec " channels (" total " lines, dropped " dropped ", merged " merged ")" > "/dev/stderr"
 }
-{
-    name = $0;
-    getline num < nums;
-    getline url < urls;
-    getline cat < cats;
-    if (url == "") next;
-    sub(/\?.*$/, "", url);
-    if (url ~ /^rtp:\/\//) sub(/^rtp:\/\//, "rtp://@", url);
-    group = "IPTV";
-    n = split(cat, parts, "|");
-    for (i = 1; i <= n; i++) {
-        if (parts[i] != "1000202" && (parts[i] in cm)) { group = cm[parts[i]]; break; }
-    }
-    gsub(/"/, "", name);
-    gsub(/"/, "", group);
-    printf "#EXTINF:-1 tvg-id=\"ch%s\" tvg-chno=\"%s\" tvg-name=\"%s\" group-title=\"%s\",%s\n%s\n", num, num, name, group, name, url;
-    cnt++;
-}
-END { print "iptv-playlist: wrote " cnt " channels" > "/dev/stderr" }
-' "$TMP/name" > "$TMP/iptv.m3u" || exit 1
+' > "$TMP/iptv.m3u" || exit 1
 
 [ -s "$TMP/iptv.m3u" ] || { echo "iptv-playlist: empty playlist" >&2; exit 1; }
-cp "$TMP/iptv.m3u" "${OUT}.new" && mv "${OUT}.new" "$OUT"
+cp "$TMP/iptv.m3u" "${OUT}.new" && mv "${OUT}.new" "$OUT" || exit 1
 chmod 644 "$OUT"
+rm -f "$LEGACY_OUT"
+
+# Make rtp2httpd reload the external playlist; SIGHUP also works with -C.
+if command -v pidof >/dev/null 2>&1; then
+	for pid in $(pidof rtp2httpd 2>/dev/null); do
+		kill -HUP "$pid" 2>/dev/null || true
+	done
+fi
 echo "iptv-playlist: updated $OUT ($(grep -c '^#EXTINF' "$OUT") channels, token $USERTOKEN)"

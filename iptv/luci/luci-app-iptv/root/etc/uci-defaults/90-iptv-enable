@@ -24,4 +24,6 @@ uci commit iptv
 
 [ -x /etc/init.d/iptv-config ] && /etc/init.d/iptv-config enable
 [ -x /etc/init.d/iptv-playlist ] && /etc/init.d/iptv-playlist enable
+[ -x /etc/init.d/rtp2httpd ] && /etc/init.d/rtp2httpd enable
+rm -f /www/iptv.m3u
 exit 0

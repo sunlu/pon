@@ -42,7 +42,6 @@ for server in "$AUTH_SERVER" "$EPG_SERVER"; do
 	pref=$((pref + 1))
 done
 
-/etc/init.d/omcproxy restart >/dev/null 2>&1
 [ -x /usr/bin/iptv-playlist-update ] && \
 	(/usr/bin/iptv-playlist-update >/tmp/iptv-playlist.log 2>&1 &) &
 

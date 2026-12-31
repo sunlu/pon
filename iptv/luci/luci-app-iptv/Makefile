@@ -3,7 +3,7 @@
 include $(TOPDIR)/rules.mk
 
 LUCI_TITLE:=LuCI IPTV configuration
-LUCI_DEPENDS:=+luci-base +kmod-iptv +iptv-auth +omcproxy +wget-ssl +ip-full
+LUCI_DEPENDS:=+luci-base +kmod-iptv +iptv-auth +rtp2httpd +wget-ssl +ip-full
 LUCI_PKGARCH:=all
 
 PKG_VERSION:=0.3.0

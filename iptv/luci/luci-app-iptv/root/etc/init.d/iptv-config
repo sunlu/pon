@@ -1,7 +1,7 @@
 #!/bin/sh /etc/rc.common
 # SPDX-License-Identifier: Apache-2.0
 
-# Write the generated network/firewall/omcproxy state before netifd starts.
+# Write the generated network/firewall/rtp2httpd state before netifd starts.
 START=18
 USE_PROCD=1
 

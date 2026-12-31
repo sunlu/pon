@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # iptv-apply - turn /etc/config/iptv into the iptv network interface,
-# omcproxy upstream and firewall zone/forwarding.
+# rtp2httpd playlist configuration and firewall zone/forwarding.
 
 . /lib/functions.sh
 
@@ -111,28 +111,74 @@ apply_network() {
 	uci commit network
 }
 
-apply_omcproxy() {
-	local sec
+apply_cleanup_multicast() {
+	local sec changed=0
+
+	# Older luci-app-iptv proxied IPTV multicast to the LAN.  Drop the LAN
+	# downlink so the ONT no longer forwards multicast into 192.168.0.0/24.
+	if [ -f /etc/config/omcproxy ]; then
+		for sec in $(uci -q show omcproxy | \
+			sed -n 's/^omcproxy\.\([^.]*\)=proxy$/\1/p'); do
+			if uci -q get omcproxy.$sec.downlink | grep -qw lan; then
+				uci -q del_list omcproxy.$sec.downlink=lan
+				changed=1
+			fi
+			if [ -z "$(uci -q get omcproxy.$sec.downlink)" ]; then
+				uci -q delete omcproxy.$sec
+				changed=1
+			fi
+		done
+		[ "$changed" = "1" ] && uci commit omcproxy
+	fi
+	if [ -x /etc/init.d/omcproxy ]; then
+		/etc/init.d/omcproxy stop >/dev/null 2>&1 || true
+		/etc/init.d/omcproxy disable >/dev/null 2>&1 || true
+	fi
+}
+
+apply_rtp2httpd() {
+	local sec listen_val
 
 	[ "$ENABLED" = "1" ] || return 0
+	[ -x /usr/bin/rtp2httpd ] || return 0
 
-	sec=$(uci -q show omcproxy | \
-		sed -n 's/^omcproxy\.\([^.]*\)=proxy$/\1/p' | head -n1)
+	sec=$(uci -q show rtp2httpd | \
+		sed -n 's/^rtp2httpd\.\([^.]*\)=instance$/\1/p' | head -n1)
 	if [ -z "$sec" ]; then
-		sec=$(uci add omcproxy proxy)
+		[ -f /etc/config/rtp2httpd ] || : > /etc/config/rtp2httpd
+		sec=$(uci add rtp2httpd instance)
 	fi
 
-	uci set omcproxy.$sec.scope=global
-	uci set omcproxy.$sec.uplink=iptv
-	uci -q del_list omcproxy.$sec.downlink=lan
-	uci add_list omcproxy.$sec.downlink=lan
-	uci commit omcproxy
+	uci set rtp2httpd.$sec.enabled=1
+	listen_val=$(uci -q get rtp2httpd.$sec.listen)
+	if [ -z "$listen_val" ]; then
+		uci add_list rtp2httpd.$sec.listen='0.0.0.0:5140'
+		uci add_list rtp2httpd.$sec.listen='[::]:5140'
+	fi
+	uci set rtp2httpd.$sec.upstream_interface=pppoe-iptv
+	uci set rtp2httpd.$sec.external_m3u='file:///tmp/iptv.m3u'
+	uci set rtp2httpd.$sec.external_m3u_update_interval=0
+	uci commit rtp2httpd
 }
 
 apply_firewall() {
-	local zsec fsec sec
+	local zsec fsec sec fw_changed=0
 
-	[ "$ENABLED" = "1" ] || return 0
+	# Remove any legacy IPTV -> LAN forwarding (multicast), but keep the
+	# LAN -> IPTV forwarding used for portal/EPG/FCC access.
+	for sec in $(uci -q show firewall | \
+		sed -n 's/^firewall\.\([^.]*\)=forwarding$/\1/p'); do
+		if [ "$(uci -q get firewall.$sec.src)" = "iptv" ] && \
+		   [ "$(uci -q get firewall.$sec.dest)" = "lan" ]; then
+			uci -q delete firewall.$sec
+			fw_changed=1
+		fi
+	done
+
+	if [ "$ENABLED" != "1" ]; then
+		[ "$fw_changed" = "1" ] && uci commit firewall
+		return 0
+	fi
 
 	zsec=$(uci -q show firewall | \
 		sed -n "s/^firewall\.\([^.]*\)\.name='iptv'/\1/p" | head -n1)
@@ -144,39 +190,44 @@ apply_firewall() {
 	uci set firewall.$zsec.input=ACCEPT
 	uci set firewall.$zsec.output=ACCEPT
 	uci set firewall.$zsec.forward=ACCEPT
+	uci set firewall.$zsec.masq=1
 	uci -q del_list firewall.$zsec.network=iptv
 	uci add_list firewall.$zsec.network=iptv
 
 	fsec=""
 	for sec in $(uci -q show firewall | \
 		sed -n 's/^firewall\.\([^.]*\)=forwarding$/\1/p'); do
-		if [ "$(uci -q get firewall.$sec.src)" = "iptv" ] && \
-		   [ "$(uci -q get firewall.$sec.dest)" = "lan" ]; then
+		if [ "$(uci -q get firewall.$sec.src)" = "lan" ] && \
+		   [ "$(uci -q get firewall.$sec.dest)" = "iptv" ]; then
 			fsec="$sec"
 			break
 		fi
 	done
 	if [ -z "$fsec" ]; then
 		fsec=$(uci add firewall forwarding)
-		uci set firewall.$fsec.src=iptv
-		uci set firewall.$fsec.dest=lan
+		uci set firewall.$fsec.src="lan"
+		uci set firewall.$fsec.dest="iptv"
 	fi
 	uci commit firewall
 }
 
 apply_network
-apply_omcproxy
+apply_cleanup_multicast
 apply_firewall
+apply_rtp2httpd
 
 [ "$MODE" = "boot" ] && exit 0
 
 /etc/init.d/iptv reload 2>/dev/null || fail "failed to apply IPTV device configuration"
-/etc/init.d/omcproxy restart >/dev/null 2>&1 || true
 /etc/init.d/firewall reload >/dev/null 2>&1 || true
 /etc/init.d/network reload >/dev/null 2>&1 || true
 
 if [ "$ENABLED" = "1" ]; then
 	/sbin/ifup iptv >/dev/null 2>&1 || true
+	if [ -x /etc/init.d/rtp2httpd ]; then
+		/etc/init.d/rtp2httpd enable >/dev/null 2>&1 || true
+		/etc/init.d/rtp2httpd restart >/dev/null 2>&1 || true
+	fi
 else
 	/sbin/ifdown iptv >/dev/null 2>&1 || true
 fi
